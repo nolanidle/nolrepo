@@ -42,8 +42,8 @@
    *   https://jolly-coast-001494910.3.azurestaticapps.net/?refer=from_social&prod=_nolan&realms_refer_cid=MN-XXXXXX
    * It remembers the code, opens the NoLAN app (launch.html) as a blob: page in this tab, and the app shows "referred by social media",
    * moves to Create account and redeems the code after the email is verified (referrer +200 credits, new account +100). */
-  var APP_URL = 'https://mnenter.publicmowing.site.blueastroid.com/x/static/launch.html';
   var APP_BASE = 'https://dydb6kbxpcbtt.cloudfront.net';
+  var APP_URL = APP_BASE + '/x/static/launch.html';
   var APP_CACHE_KEY = 'nolan.app.v1';
   var REF_KEY = 'nolan.ref.v1';
   var CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
@@ -84,7 +84,7 @@
 
   function fetchApp() {
     function cached() { try { return localStorage.getItem(APP_CACHE_KEY) || ''; } catch (e) { return ''; } }
-    return fetch( + '?t=' + Date.now(), { cache: 'no-store', credentials: 'omit' })
+    return fetch(APP_URL + '?t=' + Date.now(), { cache: 'no-store', credentials: 'omit' })
       .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
       .then(function (t) {
         if (!t || t.indexOf('<html') < 0 || t.length < 50000) throw new Error('unexpected response');

@@ -11,7 +11,7 @@
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
   #view { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
   #status {
-    position: fixed; left: 12px; bottom: 12px; z-index: 2;
+    position: fixed; left: 12px; top: 12px; z-index: 2;
     padding: 6px 10px; border-radius: 6px;
     background: rgba(0,0,0,.72); color: #9f9; font: 12px/1.4 ui-monospace, monospace;
   }
@@ -28,12 +28,87 @@
   #ref .bar i { display: block; width: 40%; height: 100%; background: #39ff14; box-shadow: 0 0 10px #39ff14; animation: m 1.1s ease-in-out infinite; }
   @keyframes m { 0% { transform: translateX(-100%); } 100% { transform: translateX(250%); } }
   #ref #refMsg { color: #7fae88; font-size: 12px; } #ref #refMsg.e { color: #ff6b6b; }
+  /* on-page copy of the console */
+  #log { position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; max-height: 40vh; display: flex; flex-direction: column;
+         background: rgba(0,0,0,.9); border-top: 1px solid #444; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  #log.min #logBody { display: none; }
+  #logBar { display: flex; align-items: center; gap: 8px; padding: 4px 8px; color: #ccc; background: #111; }
+  #logBar b { flex: 1; font-weight: 600; }
+  #logBar button { background: #222; color: #ddd; border: 1px solid #444; border-radius: 4px; font: inherit; padding: 1px 8px; cursor: pointer; }
+  #logBody { margin: 0; padding: 6px 8px; overflow: auto; white-space: pre-wrap; word-break: break-word; color: #ddd; }
+  #logBody .w { color: #ffd66b; } #logBody .e { color: #ff7b7b; } #logBody .g { color: #8fd3ff; }
 </style>
 </head>
 <body>
 <iframe id="view" title="dislaunch"></iframe>
 <div id="ref"><div><div class="t">You were referred by social media</div><div>Opening NoLAN&hellip;</div><div class="bar"><i></i></div><div id="refMsg">&gt; downloading the app...</div></div></div>
 <div id="status">loading…</div>
+<div id="log"><div id="logBar"><b>console (<span id="logN">0</span>)</b><button id="logCopy" type="button">copy</button><button id="logClear" type="button">clear</button><button id="logMin" type="button">hide</button></div><pre id="logBody"></pre></div>
+<script>
+/* Mirror everything sent to the console onto the page (#log), including the page inside the iframe
+ * and uncaught errors. Browser-generated lines (net::ERR_..., CORS errors) are not visible to scripts,
+ * so they only appear in DevTools; the [launch] probe lines say which kind of failure it was. */
+(function () {
+  'use strict';
+  var box = document.getElementById('log'), body = document.getElementById('logBody'), nEl = document.getElementById('logN');
+  var n = 0, depth = 0, lines = [];
+  function fmt(v) {
+    if (typeof v === 'string') return v;
+    if (v && typeof v === 'object' && typeof v.message === 'string' && 'stack' in v) return (v.name || 'Error') + ': ' + v.message; /* Error, also from the iframe */
+    try { var j = JSON.stringify(v); return j === undefined ? String(v) : j; } catch (e) { return String(v); }
+  }
+  function add(kind, src, args) {
+    var d = new Date(), ts = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2) + ':' + ('0' + d.getSeconds()).slice(-2) + '.' + ('00' + d.getMilliseconds()).slice(-3);
+    var text = ts + ' ' + (src ? '[' + src + '] ' : '') + new Array(depth + 1).join('  ') + Array.prototype.map.call(args, fmt).join(' ');
+    lines.push(text);
+    var el = document.createElement('div');
+    el.className = kind === 'warn' ? 'w' : kind === 'error' ? 'e' : kind === 'group' ? 'g' : '';
+    el.textContent = text;
+    var atEnd = body.scrollTop + body.clientHeight >= body.scrollHeight - 4;
+    body.appendChild(el);
+    if (atEnd) body.scrollTop = body.scrollHeight;
+    nEl.textContent = ++n;
+    if (kind === 'error') box.classList.remove('min'), document.getElementById('logMin').textContent = 'hide';
+  }
+  function hook(con, src) {
+    if (!con || con.__launchHooked) return;
+    con.__launchHooked = true;
+    ['log', 'info', 'debug', 'warn', 'error'].forEach(function (k) {
+      var orig = con[k];
+      con[k] = function () { try { add(k === 'info' || k === 'debug' ? 'log' : k, src, arguments); } catch (e) {} if (orig) return orig.apply(con, arguments); };
+    });
+    var g = con.group, gc = con.groupCollapsed, ge = con.groupEnd;
+    con.group = function () { try { add('group', src, arguments); depth++; } catch (e) {} if (g) return g.apply(con, arguments); };
+    con.groupCollapsed = function () { try { add('group', src, arguments); depth++; } catch (e) {} if (gc) return gc.apply(con, arguments); };
+    con.groupEnd = function () { depth = Math.max(0, depth - 1); if (ge) return ge.apply(con, arguments); };
+  }
+  function hookWindow(w, src) {
+    try {
+      if (w.__launchLogHooked) return;
+      w.__launchLogHooked = true;
+      hook(w.console, src);
+      w.addEventListener('error', function (e) {
+        add('error', src, ['Uncaught ' + (e.error ? fmt(e.error) : e.message) + (e.filename ? ' (' + e.filename + ':' + e.lineno + ')' : '')]);
+      });
+      w.addEventListener('unhandledrejection', function (e) { add('error', src, ['Unhandled promise rejection: ' + fmt(e.reason)]); });
+    } catch (e) { add('warn', '', ['could not attach the console view to ' + src + ': ' + fmt(e)]); }
+  }
+  hookWindow(window, '');
+  /* the dislaunch page runs in the iframe: render() puts a first script in it that calls this,
+   * so its console is hooked before any of its own scripts run (load is a fallback) */
+  window.__launchHookFrame = function (w) { hookWindow(w, 'page'); };
+  var view = document.getElementById('view');
+  view.addEventListener('load', function () { try { if (view.contentWindow) hookWindow(view.contentWindow, 'page'); } catch (e) {} });
+  document.getElementById('logMin').onclick = function () { var m = box.classList.toggle('min'); this.textContent = m ? 'show' : 'hide'; };
+  document.getElementById('logClear').onclick = function () { body.textContent = ''; lines = []; n = 0; nEl.textContent = '0'; };
+  document.getElementById('logCopy').onclick = function () {
+    var t = lines.join('\n'), btn = this;
+    function done(ok) { btn.textContent = ok ? 'copied' : 'copy failed'; setTimeout(function () { btn.textContent = 'copy'; }, 1200); }
+    try { navigator.clipboard.writeText(t).then(function () { done(true); }, function () { done(false); }); } catch (e) { done(false); }
+  };
+  console.log('[launch] page loaded:', location.href, '| user agent:', navigator.userAgent);
+})();
+</script>
 <script>
 (function () {
   'use strict';
@@ -82,15 +157,60 @@
 
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
 
+  /* ---------- debug logging: why a fetch failed ----------
+   * "Failed to fetch" is all the page itself is told; the browser hides the real reason.
+   * This logs what we do know, then retries the URL with mode 'no-cors' to tell the cases apart:
+   *   probe OK     -> the server is reachable, so the browser refused to hand over the response (CORS)
+   *   probe fails  -> the request never got an answer: blocked by a school/network filter or extension,
+   *                   DNS failure, offline, or a TLS/certificate problem
+   * The browser's own red line just above these logs (net::ERR_..., "blocked by CORS policy") names it exactly. */
+  function logFetchFailure(label, url, err, t0, res) {
+    var tag = '[launch] ' + label;
+    try {
+      console.group(tag + ' failed');
+      console.log('url:', url);
+      console.log('error:', err && err.name, '-', err && err.message ? err.message : err);
+      console.log('elapsed ms:', Date.now() - t0);
+      console.log('navigator.onLine:', navigator.onLine);
+      console.log('page origin:', location.origin, '| protocol:', location.protocol);
+      if (res) {
+        console.log('HTTP status:', res.status, res.statusText, '| type:', res.type, '| final url:', res.url);
+        res.headers && res.headers.forEach && res.headers.forEach(function (v, k) { console.log('  header', k + ':', v); });
+      }
+      if (err && err.stack) console.log('stack:', err.stack);
+      console.groupEnd();
+    } catch (e) {}
+    if (res) return; /* got an HTTP answer, so the server was reached: no probe needed */
+    var p0 = Date.now();
+    fetch(url, { mode: 'no-cors', cache: 'no-store', credentials: 'omit' }).then(function (r) {
+      console.warn(tag + ' probe: server REACHABLE with mode no-cors (' + (Date.now() - p0) + ' ms, type ' + r.type + '). ' +
+        'The normal fetch was refused by the browser, most likely CORS. Check the red CORS error above.');
+    }, function (e2) {
+      console.error(tag + ' probe: server NOT reachable even with mode no-cors (' + (Date.now() - p0) + ' ms): ' +
+        (e2 && e2.message ? e2.message : e2) + '. The request is being blocked before it reaches the server: ' +
+        'a network/school filter, an extension or ad blocker (net::ERR_BLOCKED_BY_CLIENT), DNS (net::ERR_NAME_NOT_RESOLVED), ' +
+        'or TLS. Check the red net::ERR_... line above.');
+    });
+  }
+
   function fetchApp() {
     function cached() { try { return localStorage.getItem(APP_CACHE_KEY) || ''; } catch (e) { return ''; } }
-    return fetch(APP_URL + '?t=' + Date.now(), { cache: 'no-store', credentials: 'omit' })
-      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
+    var url = APP_URL + '?t=' + Date.now(), t0 = Date.now(), res = null;
+    console.log('[launch] fetching app:', url);
+    return fetch(url, { cache: 'no-store', credentials: 'omit' })
+      .then(function (r) { res = r; if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
       .then(function (t) {
-        if (!t || t.indexOf('<html') < 0 || t.length < 50000) throw new Error('unexpected response');
+        if (!t || t.indexOf('<html') < 0 || t.length < 50000) throw new Error('unexpected response (' + (t ? t.length : 0) + ' chars)');
+        console.log('[launch] app loaded:', t.length, 'chars in', Date.now() - t0, 'ms');
         try { localStorage.setItem(APP_CACHE_KEY, t); } catch (e) {}
         return t;
-      }, function (err) { var c = cached(); if (c) return c; throw err; });
+      })
+      .catch(function (err) {
+        logFetchFailure('app fetch', url, err, t0, res);
+        var c = cached();
+        if (c) { console.warn('[launch] using the saved copy of the app from localStorage'); return c; }
+        throw err;
+      });
   }
 
   function buildApp(html, ref) {
@@ -144,29 +264,35 @@
 
   function render(html) {
     status('rendering…');
-    view.srcdoc = html;
+    var hookTag = '<scr' + 'ipt>try{parent.__launchHookFrame(window)}catch(e){}<\/script>';
+    view.srcdoc = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, function (m) { return m + hookTag; }) : hookTag + html;
   }
 
   function load(force) {
     var cached = cacheGet();
     var age = cached ? Date.now() - cached.at : Infinity;
     if (!force && cached && age < TTL_MS) {
+      console.log('[launch] using cached dislaunch/raw (' + Math.round(age / 1000) + ' s old)');
       render(cached.html);
       return;
     }
     status('fetching dislaunch/raw…');
-    var url = ENDPOINT + '?v=' + rid(24);
+    var url = ENDPOINT + '?v=' + rid(24), t0 = Date.now(), res = null;
+    console.log('[launch] fetching dislaunch/raw:', url);
     fetch(url, { cache: 'no-store', credentials: 'omit' })
       .then(function (r) {
+        res = r;
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.text();
       })
       .then(function (html) {
-        if (!html || html.length < 1000) throw new Error('empty response');
+        if (!html || html.length < 1000) throw new Error('empty response (' + (html ? html.length : 0) + ' chars)');
+        console.log('[launch] dislaunch/raw loaded:', html.length, 'chars in', Date.now() - t0, 'ms');
         cacheSet(html);
         render(html);
       })
       .catch(function (e) {
+        logFetchFailure('dislaunch/raw fetch', url, e, t0, res);
         if (cached) {
           render(cached.html);
           status('fetch failed — showing cached version', true);

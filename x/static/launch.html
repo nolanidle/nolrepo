@@ -43,7 +43,7 @@
 <iframe id="view" title="dislaunch"></iframe>
 <div id="ref"><div><div class="t">You were referred by social media</div><div>Opening NoLAN&hellip;</div><div class="bar"><i></i></div><div id="refMsg">&gt; downloading the app...</div></div></div>
 <div id="status">loading…</div>
-<div id="log"><div id="logBar"><b>console (<span id="logN">0</span>)</b><button id="logCopy" type="button">copy</button><button id="logClear" type="button">clear</button><button id="logMin" type="button">hide</button></div><pre id="logBody"></pre></div>
+<div id="log"><div id="logBar"><b>console (<span id="logN">0</span>)</b><button id="logDiag" type="button">diagnose</button><button id="logCopy" type="button">copy</button><button id="logClear" type="button">clear</button><button id="logMin" type="button">hide</button></div><pre id="logBody"></pre></div>
 <script>
 /* Mirror everything sent to the console onto the page (#log), including the page inside the iframe
  * and uncaught errors. Browser-generated lines (net::ERR_..., CORS errors) are not visible to scripts,
@@ -107,6 +107,68 @@
     try { navigator.clipboard.writeText(t).then(function () { done(true); }, function () { done(false); }); } catch (e) { done(false); }
   };
   console.log('[launch] page loaded:', location.href, '| user agent:', navigator.userAgent);
+
+  /* ---------- CloudFront diagnosis: why do fetches from this page fail? ----------
+   * For each CloudFront URL the page needs, try:
+   *   1. a normal (CORS) fetch from this page
+   *   2. a no-cors fetch: does the request reach the server at all?
+   *   3. the same CORS fetch from origin "null" (a sandboxed iframe)
+   * If 1 fails, 2 works and 3 works, the server's CORS allowlist doesn't include this page's origin. */
+  var CF = 'https://dydb6kbxpcbtt.cloudfront.net';
+  var DIAG_TARGETS = [
+    { name: 'dislaunch/raw', url: CF + '/dislaunch/raw', method: 'GET' },
+    { name: 'app (raw/no-ob)', url: CF + '/x/static/launch.html/raw/no-ob', method: 'HEAD' }
+  ];
+  function msg(e) { return e && e.message ? e.message : String(e); }
+  function fromNullOrigin(url, method) {
+    return new Promise(function (done) {
+      var f = document.createElement('iframe'), id = 'd' + Math.random();
+      f.setAttribute('sandbox', 'allow-scripts'); f.style.display = 'none';
+      var t = setTimeout(function () { finish('no answer (timeout)'); }, 15000);
+      function finish(m) { clearTimeout(t); removeEventListener('message', h); try { f.remove(); } catch (e) {} done(m); }
+      function h(e) { if (e.data && e.data.id === id) finish(e.data.msg); }
+      addEventListener('message', h);
+      f.srcdoc = '<scr' + 'ipt>fetch(' + JSON.stringify(url) + ',{method:' + JSON.stringify(method) + ',cache:"no-store"}).then(function(x){' +
+        'return "OK " + x.status + ", allow-origin: " + x.headers.get("access-control-allow-origin")},function(e){return "FAILED: " + e.message})' +
+        '.then(function(m){parent.postMessage({id:' + JSON.stringify(id) + ',msg:m},"*")})<\/scr' + 'ipt>';
+      document.body.appendChild(f);
+    });
+  }
+  function diagOne(t) {
+    var url = t.url + '?diag=' + Date.now(), r = {};
+    return fetch(url, { method: t.method, cache: 'no-store', credentials: 'omit' })
+      .then(function (x) { r.cors = 'OK ' + x.status + ', allow-origin: ' + x.headers.get('access-control-allow-origin'); }, function (e) { r.cors = 'FAILED: ' + msg(e); })
+      .then(function () { return fetch(url, { method: t.method, mode: 'no-cors', cache: 'no-store', credentials: 'omit' }); })
+      .then(function (x) { r.noCors = 'server answered (' + x.type + ')'; }, function (e) { r.noCors = 'FAILED: ' + msg(e); })
+      .then(function () { return fromNullOrigin(url, t.method); })
+      .then(function (m) {
+        r.nullOrigin = m;
+        var v;
+        if (r.cors.indexOf('OK') === 0) v = 'WORKS from this page. Nothing to fix.';
+        else if (r.noCors.indexOf('FAILED') === 0) v = 'BLOCKED BEFORE THE SERVER: the request never reaches CloudFront (network filter, extension, DNS or TLS).';
+        else if (m.indexOf('OK') === 0) v = 'CORS ALLOWLIST: CloudFront answers and allows origin "null", but does not send Access-Control-Allow-Origin for ' + location.origin + '. Add ' + location.origin + ' to the server\'s CORS allowlist.';
+        else v = 'NO CORS HEADER FOR ANYONE: CloudFront answers but its response has no Access-Control-Allow-Origin even for "null" (server not sending it, or a filter stripping it).';
+        console.group('[diagnose] ' + t.name + ' (' + t.method + ' ' + t.url + ')');
+        console.log('1. normal fetch from this page:', r.cors);
+        console.log('2. no-cors fetch (reaches server?):', r.noCors);
+        console.log('3. same fetch from origin "null":', m);
+        (v.indexOf('WORKS') === 0 ? console.log : console.error)('VERDICT: ' + v);
+        console.groupEnd();
+      });
+  }
+  var diagRunning = false;
+  function diagnose() {
+    if (diagRunning) return;
+    diagRunning = true;
+    console.log('[diagnose] testing CloudFront from origin ' + location.origin + ' | service worker: ' +
+      ((navigator.serviceWorker && navigator.serviceWorker.controller && navigator.serviceWorker.controller.scriptURL) || 'none'));
+    var p = Promise.resolve();
+    DIAG_TARGETS.forEach(function (t) { p = p.then(function () { return diagOne(t); }); });
+    p.then(function () { console.log('[diagnose] done'); }, function (e) { console.error('[diagnose] crashed: ' + msg(e)); })
+      .then(function () { diagRunning = false; });
+  }
+  document.getElementById('logDiag').onclick = diagnose;
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', diagnose); else setTimeout(diagnose, 0);
 })();
 </script>
 <script>

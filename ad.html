@@ -1,0 +1,34 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Support NoLAN</title>
+<!-- Deploy at https://wonderful-bush-001063c10.1.azurestaticapps.net/ad.html
+     NoLAN's support-ad modal (public/nl-tab-ad.js) loads this page in a transparent frame over its "Open Support Tab" button.
+     The user's click lands here, so the ad script runs on this site's real origin and opens the ad itself.
+     It tells the modal what happened with postMessage. -->
+<style>html,body{margin:0;height:100%;background:transparent;cursor:pointer;overflow:hidden}</style>
+<script>
+(function () {
+  function tell(k, extra) {
+    try { if (window.parent !== window) window.parent.postMessage({ nltaAd: k, extra: extra || '' }, '*'); } catch (e) {}
+  }
+  window.__nltaTell = tell;
+  var nativeOpen = window.open;
+  window.open = function () {
+    var w = null;
+    try { w = nativeOpen.apply(window, arguments); } catch (e) { w = null; }
+    tell(w ? 'opened' : 'popup-blocked', String(arguments[0] || ''));
+    return w;
+  };
+  document.addEventListener('click', function () { tell('click'); }, true);
+  tell('ready');
+})();
+</script>
+</head>
+<body>
+<script data-cfasync="false" onload="__nltaTell('load')" onerror="__nltaTell('error')" src="https://abscloud.org/1/d0949c42f9a86e5a279150ef89175cd6"></script>
+</body>
+</html>
